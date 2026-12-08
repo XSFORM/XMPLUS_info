@@ -92,6 +92,24 @@ class IncomeTxn(Base):
     comment: Mapped[str] = mapped_column(String(255), nullable=False, default="")
 
 
+class PendingRequest(Base):
+    """Необработанная заявка дилера (заказ ключей, продление, оплата) — для закрепа,
+    повторных напоминаний и раздела «📥 Заявки». Время — ЛОКАЛЬНОЕ (naive)."""
+    __tablename__ = "pending_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # order | renew | payment
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    # id заказа / id записи Item / id оплаты
+    ref_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    dealer_title: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    summary: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    admin_msg_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_reminded_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    done: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class Service(Base):
     """Регулярный платёжный сервис (VPS, VDS, домен и т.д.) с напоминаниями."""
     __tablename__ = "services"

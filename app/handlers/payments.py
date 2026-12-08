@@ -23,6 +23,8 @@ from app.bot import _notify_fail
 from app.db import list_dealers, get_dealer, list_payment_methods, get_payment_method, list_payment_variants, get_payment_variant
 from app.handlers.dealers import dealers_menu_kb
 
+from app.pending import resolve_request
+
 log = logging.getLogger(__name__)
 
 router = Router()
@@ -366,6 +368,7 @@ async def pay_confirm(cb: CallbackQuery, bot: Bot) -> None:
         variant = pay.variant
         amount = pay.amount
         await session.commit()
+    await resolve_request(bot, "payment", pay_id)
     method_full = f"{method} → {variant}" if variant else method
     new_balance = await apply_balance_change(dealer_code, -amount, "payment", f"Оплата: {method_full}")
     d = await get_dealer(dealer_code)
@@ -410,6 +413,7 @@ async def pay_reject(cb: CallbackQuery, bot: Bot) -> None:
         variant = pay.variant
         amount = pay.amount
         await session.commit()
+    await resolve_request(bot, "payment", pay_id)
     method_full = f"{method} → {variant}" if variant else method
     d = await get_dealer(dealer_code)
     if d and d.chat_id is not None:

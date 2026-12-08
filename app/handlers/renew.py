@@ -16,6 +16,7 @@ from app.keyboards import confirm_kb, choose_by_due_kb, main_menu_kb
 from app.utils import parse_datetime_human, fmt_dt_human, now_tz, to_tz, tz_offset_str
 from app.bot import _notify_fail
 from app.pricing import log_client_income
+from app.pending import resolve_request
 
 
 log = logging.getLogger(__name__)
@@ -327,6 +328,7 @@ async def renew_confirm(cb: CallbackQuery, bot: Bot) -> None:
             item_username = item.username
     await cb.answer()
     await _drop_buttons(cb)
+    await resolve_request(bot, "renew", item_id)
     income = ""
     if not dealer_code or dealer_code == MAIN_CODE:
         income = await log_client_income(item, "key", f"Продление: USERID={item_user_id}")

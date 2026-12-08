@@ -33,6 +33,7 @@ from app.states import (
 )
 from app.keyboards import main_menu_kb, choose_by_due_kb, dealer_user_menu_kb
 from app.pricing import price_for, fmt_money
+from app.pending import track_request, resolve_request, list_pending, action_kb, age_text, KIND_TITLES as PENDING_TITLES
 from aiogram.fsm.context import FSMContext
 
 from sqlalchemy import select, delete, update
@@ -134,6 +135,7 @@ BOT_COMMANDS_ADMIN = [
     BotCommand(command="backup", description="Бэкап базы данных"),
     BotCommand(command="services", description="Сервисы (VPS, домены) — напоминания об оплате"),
     BotCommand(command="income", description="Доходы и расходы"),
+    BotCommand(command="requests", description="Необработанные заявки дилеров"),
     BotCommand(command="timezone", description="Показать/сменить локальное время (TZ)"),
     BotCommand(command="cancel", description="Отменить текущий ввод"),
     BotCommand(command="menu", description="Показать клавиатуру"),
@@ -352,6 +354,22 @@ def tz_switch_kb() -> InlineKeyboardMarkup:
     ])
 
 # ---- Git Pull + Docker Rebuild ----
+
+@_admin.message(Command("requests"))
+@_admin.message(F.text.in_(["📥 Заявки", "/requests"]))
+async def show_pending_requests(message: Message, state: FSMContext, bot: Bot) -> None:
+    await state.clear()
+    rows = await list_pending(bot)
+    if not rows:
+        await message.answer("📥 Необработанных заявок нет ✅", reply_markup=main_menu_kb())
+        return
+    await message.answer(f"📥 Необработанные заявки: {len(rows)}")
+    for r in rows:
+        await message.answer(
+            f"{PENDING_TITLES.get(r.kind, r.kind)} • ждёт {age_text(r.created_at)}\n\n{r.summary}",
+            reply_markup=action_kb(r.kind, r.ref_id),
+        )
+
 
 @_admin.message(F.text == "⬇️ Git Pull")
 async def git_pull_start(message: Message) -> None:
@@ -988,7 +1006,8 @@ async def dealer_order_collect_name(message: Message, state: FSMContext, bot: Bo
             [InlineKeyboardButton(text="▶️ Выполнить", callback_data=f"oful:{oid}")],
         ])
         try:
-            await bot.send_message(owner_chat, admin_text, reply_markup=kb)
+            sent = await bot.send_message(owner_chat, admin_text, reply_markup=kb)
+            await track_request(bot, "order", int(oid), d.title, admin_text, sent)
         except Exception as e:
             log.warning("Failed to send order to admin: %s", e)
     await message.answer(
@@ -1178,7 +1197,8 @@ async def dealer_renew_comment(message: Message, state: FSMContext, bot: Bot) ->
             InlineKeyboardButton(text="❌ Отклонить", callback_data=f"rreq:no:{it.id}"),
         ]])
         try:
-            await bot.send_message(owner_chat, admin_text, reply_markup=kb)
+            sent = await bot.send_message(owner_chat, admin_text, reply_markup=kb)
+            await track_request(bot, "renew", it.id, d.title, admin_text, sent)
         except Exception as e:
 
             log.warning("Failed to send renew request to admin: %s", e)
@@ -1378,7 +1398,8 @@ async def dealer_pay_amount(message: Message, state: FSMContext, bot: Bot) -> No
             InlineKeyboardButton(text="❌ Отклонить", callback_data=f"pay:no:{pay_id}"),
         ]])
         try:
-            await bot.send_message(owner_chat, admin_text, reply_markup=kb)
+            sent = await bot.send_message(owner_chat, admin_text, reply_markup=kb)
+            await track_request(bot, "payment", pay_id, d.title, admin_text, sent)
         except Exception as e:
 
             log.warning("Failed to send payment request to admin: %s", e)
@@ -1456,6 +1477,7 @@ async def renew_request_reject(cb: CallbackQuery, bot: Bot) -> None:
     dealer_code = it.dealer
     user_id = it.user_id
     username = it.username
+    await resolve_request(bot, "renew", item_id)
     d = await get_dealer(dealer_code) if dealer_code and dealer_code != MAIN_CODE else None
     if d and d.chat_id is not None:
         try:
@@ -1657,6 +1679,7 @@ async def oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
         )
     else:
         await _delete_order(oid)
+        await resolve_request(bot, "order", int(oid))
         await cb.message.answer("🎉 Все ключи из заказа выполнены!")
 
 

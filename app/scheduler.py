@@ -5,6 +5,7 @@ from aiogram import Bot
 
 from app.config import settings
 from app.jobs import check_expiries, check_services
+from app.pending import remind_pending
 
 
 def start_scheduler(bot: Bot) -> AsyncIOScheduler:
@@ -26,6 +27,14 @@ def start_scheduler(bot: Bot) -> AsyncIOScheduler:
         minutes=settings.CHECK_INTERVAL_MINUTES,
         args=[bot],
         id="check_services",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        remind_pending,
+        "interval",
+        minutes=10,
+        args=[bot],
+        id="remind_pending",
         replace_existing=True,
     )
     scheduler.start()
