@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import logging, html, calendar
+import asyncio, logging, html, calendar
 from datetime import datetime, timezone, timedelta
 
 from aiogram import Router, Bot, F
@@ -197,18 +197,53 @@ async def renew_prefill(cb: CallbackQuery, state: FSMContext) -> None:
     else:
         new_dt = base_dt
 
-    # Заполняем состояние и сразу показываем подтверждение
-    await state.update_data(item_id=it.id, user_id=it.user_id, username=it.username,
-                            old_due=fmt_dt_human(base_dt), new_due=fmt_dt_human(new_dt))
-    await state.set_state(RenewStates.waiting_confirm)
+    await state.clear()
     await cb.message.answer(
+        _confirm_text(it, base_dt, new_dt),
+        reply_markup=_renew_confirm_kb(it, new_dt),
+    )
+
+
+# ---- Подтверждение продления ----
+# Всё нужное (ID записи, старая и новая дата) зашито прямо в кнопку, а не в FSM-состояние.
+# Поэтому можно открыть несколько подтверждений подряд — каждая кнопка продлит именно
+# свою запись. Если запись уже изменилась (повторное нажатие), продление не выполнится.
+
+_renew_lock = asyncio.Lock()
+
+
+def _ts(dt: datetime) -> int:
+    return int(to_tz(dt).timestamp())
+
+
+def _from_ts(ts: int) -> datetime:
+    return to_tz(datetime.fromtimestamp(ts, timezone.utc))
+
+
+def _confirm_text(it: Item, old_dt: datetime, new_dt: datetime) -> str:
+    return (
         "Подтвердите продление:\n"
         f"USERID: {it.user_id}\n"
         f"USERNAME: {it.username}\n"
-        f"Было: {fmt_dt_human(base_dt)}\n"
-        f"Станет: {fmt_dt_human(new_dt)}",
-        reply_markup=confirm_kb("cfr"),
+        f"Было: {fmt_dt_human(old_dt)}\n"
+        f"Станет: {fmt_dt_human(new_dt)}"
     )
+
+
+def _renew_confirm_kb(it: Item, new_dt: datetime) -> InlineKeyboardMarkup:
+    old_ts, new_ts = _ts(it.due_date), _ts(new_dt)
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"cfr:ok:{it.id}:{new_ts}:{old_ts}"),
+        InlineKeyboardButton(text="✏️ Изменить", callback_data=f"cfr:edit:{it.id}:{new_ts}"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data="cfr:cancel"),
+    ]])
+
+
+async def _drop_buttons(cb: CallbackQuery) -> None:
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
 
 
 @router.message(RenewStates.waiting_new_due)
@@ -218,71 +253,85 @@ async def renew_get_new_due(message: Message, state: FSMContext) -> None:
     if not dt:
         await message.answer("Неверный формат даты. Используйте YYYY-MM-DD HH:MM:SS.\nПопробуйте ещё раз или /cancel.")
         return
-    new_due = fmt_dt_human(dt)
     data = await state.get_data()
-    await state.update_data(new_due=new_due)
-    await state.set_state(RenewStates.waiting_confirm)
-    await message.answer(
-        "Подтвердите продление:\n"
-        f"USERID: {data.get('user_id')}\n"
-        f"USERNAME: {data.get('username')}\n"
-        f"Было: {data.get('old_due')}\n"
-        f"Станет: {new_due}",
-        reply_markup=confirm_kb("cfr"),
-    )
+    await state.clear()
+    async with SessionLocal() as session:
+        it = await session.get(Item, int(data["item_id"]))
+    if not it:
+        await message.answer("Запись не найдена. Повторите /renew.")
+        return
+    await message.answer(_confirm_text(it, it.due_date, dt), reply_markup=_renew_confirm_kb(it, dt))
 
-@router.callback_query(F.data == "cfr:edit")
+
+@router.callback_query(F.data.startswith("cfr:edit:"))
 async def renew_confirm_edit(cb: CallbackQuery, state: FSMContext) -> None:
     await cb.answer()
-    data = await state.get_data()
-    suggested = data.get("new_due")
+    _, _, sid, new_ts = cb.data.split(":")
+    async with SessionLocal() as session:
+        it = await session.get(Item, int(sid))
+    if not it:
+        await cb.message.answer("Запись не найдена. Повторите /renew.")
+        return
+    await _drop_buttons(cb)
     await state.set_state(RenewStates.waiting_new_due)
-    hint = f"\nПодсказка: {suggested}" if suggested else ""
+    await state.update_data(item_id=it.id, user_id=it.user_id, username=it.username,
+                            old_due=fmt_dt_human(it.due_date))
     await cb.message.answer(
-        f"Отправьте новую дату в формате:\nYYYY-MM-DD HH:MM:SS{hint}",
+        f"USERID {it.user_id} ({it.username}).\nОтправьте новую дату в формате:\n"
+        f"YYYY-MM-DD HH:MM:SS\nПодсказка: {fmt_dt_human(_from_ts(int(new_ts)))}",
     )
 
 
 @router.callback_query(F.data == "cfr:cancel")
 async def renew_confirm_cancel(cb: CallbackQuery, state: FSMContext) -> None:
     await cb.answer()
-    await state.clear()
+    await _drop_buttons(cb)
     await cb.message.answer("Отменено.")
 
 
-@router.callback_query(F.data == "cfr:ok", RenewStates.waiting_confirm)
-async def renew_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+@router.callback_query(F.data.in_(["cfr:ok", "cfr:edit"]))
+async def renew_confirm_legacy(cb: CallbackQuery) -> None:
+    """Кнопки из сообщений до обновления — без ID записи, их нельзя выполнить безопасно."""
+    await cb.answer("Кнопка устарела", show_alert=False)
+    await _drop_buttons(cb)
+    await cb.message.answer("Эта кнопка устарела. Начните продление заново: 🔄 Продлить.")
+
+
+@router.callback_query(F.data.startswith("cfr:ok:"))
+async def renew_confirm(cb: CallbackQuery, bot: Bot) -> None:
+    _, _, sid, new_ts, old_ts = cb.data.split(":")
+    item_id, new_dt = int(sid), _from_ts(int(new_ts))
+    new_due_str = fmt_dt_human(new_dt)
+    async with _renew_lock:  # проверка + запись без вклинивания второго нажатия
+        async with SessionLocal() as session:
+            item = await session.get(Item, item_id)
+            if not item:
+                await cb.answer()
+                await _drop_buttons(cb)
+                await cb.message.answer("Запись не найдена.")
+                return
+            if _ts(item.due_date) != int(old_ts):
+                await cb.answer("Уже продлено", show_alert=True)
+                await _drop_buttons(cb)
+                await cb.message.answer(
+                    f"⚠️ USERID={item.user_id} уже изменён (сейчас до {fmt_dt_human(item.due_date)}).\n"
+                    "Повторное продление не выполнено, деньги не начислены."
+                )
+                return
+            item.due_date = new_dt
+            item.notified_count = 0
+            item.last_notified_at = None
+            await session.commit()
+            dealer_code = item.dealer
+            item_user_id = item.user_id
+            item_username = item.username
     await cb.answer()
-    data = await state.get_data()
-    item_id = int(data["item_id"])
-    new_due_str = data["new_due"]
-    dealer_code = None
-    item_user_id = None
-    item_username = None
-    async with SessionLocal() as session:
-        item = await session.get(Item, item_id)
-        if not item:
-            await state.clear()
-            await cb.message.answer("Запись не найдена.")
-            return
-        dt = parse_datetime_human(new_due_str)
-        if not dt:
-            await state.clear()
-            await cb.message.answer("Ошибка при парсинге даты. Операция отменена.")
-            return
-        item.due_date = dt
-        item.notified_count = 0
-        item.last_notified_at = None
-        dealer_code = item.dealer
-        item_user_id = item.user_id
-        item_username = item.username
-        await session.commit()
-    await state.clear()
+    await _drop_buttons(cb)
     income = ""
     if not dealer_code or dealer_code == MAIN_CODE:
         income = await log_client_income(item, "key", f"Продление: USERID={item_user_id}")
     await cb.message.answer(
-        f"✅ Продлено: USERID={data['user_id']}, USERNAME={data['username']}\nНовая дата DUE={new_due_str}" + income,
+        f"✅ Продлено: USERID={item_user_id}, USERNAME={item_username}\nНовая дата DUE={new_due_str}" + income,
     )
     # Начислить долг дилеру за продление и уведомить его
     if dealer_code and dealer_code != MAIN_CODE:
