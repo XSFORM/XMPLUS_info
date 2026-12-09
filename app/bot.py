@@ -1413,6 +1413,8 @@ async def dealer_pay_amount(message: Message, state: FSMContext, bot: Bot) -> No
 
 @dealer_router.message()
 async def dealer_fallback(message: Message) -> None:
+    if message.pinned_message:
+        return
     cmds = ", ".join(f"/{c.command}" for c in BOT_COMMANDS_DEALER if c.command not in ("start", "help"))
     await message.answer(
         f"Доступные команды: {cmds}.",
@@ -1423,6 +1425,10 @@ async def dealer_fallback(message: Message) -> None:
 
 @guest_router.message()
 async def guest_message(message: Message) -> None:
+    # Служебные сообщения (например «бот закрепил сообщение») приходят от самого бота —
+    # это не гость, отвечать не нужно.
+    if message.pinned_message or (message.from_user and message.from_user.is_bot):
+        return
     await message.answer("⛔ Нет доступа. Бот доступен только администратору и дилерам.")
 
 
