@@ -135,7 +135,7 @@ def svc_notify_kb(s) -> InlineKeyboardMarkup:
     if s.url and s.url.startswith(("http://", "https://")):
         rows.append([InlineKeyboardButton(text="🔗 Открыть панель", url=s.url)])
     rows.append([
-        InlineKeyboardButton(text="✅ Оплачено", callback_data=f"svc:paid:{s.id}"),
+        InlineKeyboardButton(text="✅ Оплачено", callback_data=f"svc:paid:{s.id}:{s.due_date.isoformat()}"),
         InlineKeyboardButton(text="⏰ Напомнить завтра", callback_data=f"svc:snz:{s.id}"),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)

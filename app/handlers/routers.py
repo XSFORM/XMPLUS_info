@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import html, logging
+import asyncio, html, logging
 from datetime import datetime, timedelta
 
 from aiogram import Router, F
@@ -320,8 +320,8 @@ async def rt_renew_search(message: Message, state: FSMContext) -> None:
         await state.update_data(rt_renew_id=it.id)
         await state.set_state(RouterRenewStates.waiting_due)
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="Подставить текущую", callback_data=f"rt:rnpre:cur:{it.id}")],
-            [InlineKeyboardButton(text="Подставить +1 месяц", callback_data=f"rt:rnpre:p1m:{it.id}")],
+            [InlineKeyboardButton(text="Подставить текущую", callback_data=f"rt:rnpre:cur:{it.id}:{int(to_tz(it.due_date).timestamp())}")],
+            [InlineKeyboardButton(text="Подставить +1 месяц", callback_data=f"rt:rnpre:p1m:{it.id}:{int(to_tz(it.due_date).timestamp())}")],
         ])
         tz = get_active_timezone_name()
         await message.answer(
@@ -356,8 +356,8 @@ async def rt_renew_pick(cb: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(RouterRenewStates.waiting_due)
     await state.update_data(rt_renew_id=it.id)
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Подставить текущую", callback_data=f"rt:rnpre:cur:{it.id}")],
-        [InlineKeyboardButton(text="Подставить +1 месяц", callback_data=f"rt:rnpre:p1m:{it.id}")],
+        [InlineKeyboardButton(text="Подставить текущую", callback_data=f"rt:rnpre:cur:{it.id}:{int(to_tz(it.due_date).timestamp())}")],
+        [InlineKeyboardButton(text="Подставить +1 месяц", callback_data=f"rt:rnpre:p1m:{it.id}:{int(to_tz(it.due_date).timestamp())}")],
     ])
     tz = get_active_timezone_name()
     await cb.message.answer(
@@ -383,8 +383,8 @@ async def rt_renew_from_expired(cb: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(RouterRenewStates.waiting_due)
     await state.update_data(rt_renew_id=it.id)
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Подставить текущую", callback_data=f"rt:rnpre:cur:{it.id}")],
-        [InlineKeyboardButton(text="Подставить +1 месяц", callback_data=f"rt:rnpre:p1m:{it.id}")],
+        [InlineKeyboardButton(text="Подставить текущую", callback_data=f"rt:rnpre:cur:{it.id}:{int(to_tz(it.due_date).timestamp())}")],
+        [InlineKeyboardButton(text="Подставить +1 месяц", callback_data=f"rt:rnpre:p1m:{it.id}:{int(to_tz(it.due_date).timestamp())}")],
     ])
     tz = get_active_timezone_name()
     await cb.message.answer(
@@ -398,12 +398,40 @@ async def rt_renew_from_expired(cb: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("rt:rnpre:"))
 async def rt_renew_prefill(cb: CallbackQuery, state: FSMContext) -> None:
+    # Защита от двойного нажатия: в кнопке зашита дата «было»; второе нажатие её не совпадёт.
+    async with _rt_renew_lock:
+        await _rt_renew_prefill(cb, state)
+
+
+_rt_renew_lock = asyncio.Lock()
+
+
+async def _rt_renew_prefill(cb: CallbackQuery, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    try:
+        kind, item_id = parts[2], int(parts[3])
+        expected_ts = int(parts[4]) if len(parts) > 4 else None
+    except Exception:
+        await cb.answer()
+        return
+    async with SessionLocal() as session:
+        cur = (await session.execute(select(RouterItem).where(RouterItem.id == item_id))).scalars().first()
+    if cur and expected_ts is not None and int(to_tz(cur.due_date).timestamp()) != expected_ts:
+        await cb.answer("Уже продлено", show_alert=True)
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await cb.message.answer(
+            f"⚠️ Роутер «{cur.client_name}» уже продлён (сейчас до {fmt_dt_human(cur.due_date)}).\n"
+            "Повторное продление не выполнено."
+        )
+        return
     await cb.answer()
     try:
-        _, _, kind, item_id_str = cb.data.split(":")
-        item_id = int(item_id_str)
+        await cb.message.edit_reply_markup(reply_markup=None)
     except Exception:
-        return
+        pass
     async with SessionLocal() as session:
         it = (await session.execute(select(RouterItem).where(RouterItem.id == item_id))).scalars().first()
     if not it:

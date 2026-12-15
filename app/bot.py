@@ -136,6 +136,7 @@ BOT_COMMANDS_ADMIN = [
     BotCommand(command="services", description="Сервисы (VPS, домены) — напоминания об оплате"),
     BotCommand(command="income", description="Доходы и расходы"),
     BotCommand(command="requests", description="Необработанные заявки дилеров"),
+    BotCommand(command="topay", description="Сервисы, которые пора оплатить"),
     BotCommand(command="timezone", description="Показать/сменить локальное время (TZ)"),
     BotCommand(command="cancel", description="Отменить текущий ввод"),
     BotCommand(command="menu", description="Показать клавиатуру"),
@@ -1603,8 +1604,24 @@ async def oful_key_code(message: Message, state: FSMContext) -> None:
     )
 
 
+_oful_lock = asyncio.Lock()
+
+
 @router.callback_query(F.data == "oful:ok", OrderFulfillStates.waiting_confirm)
 async def oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    # Защита от двойного нажатия: второе нажатие ждёт первое и видит, что шаг уже выполнен.
+    async with _oful_lock:
+        if await state.get_state() != OrderFulfillStates.waiting_confirm.state:
+            await cb.answer("Уже выполнено")
+            return
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await _oful_confirm(cb, state, bot)
+
+
+async def _oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     await cb.answer()
     data = await state.get_data()
     oid = data["order_id"]

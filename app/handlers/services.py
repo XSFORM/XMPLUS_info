@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 from collections import defaultdict
@@ -18,7 +19,7 @@ from app.bot import _trunc, split_text_chunks, send_pre_chunk
 from app.pricing import log_income, delete_income
 from app.services_util import (
     period_label, period_short, period_len_days, parse_period, next_due, fmt_amount,
-    parse_amount_currency, parse_date_simple, days_left_text, svc_card, remind_days,
+    parse_amount_currency, parse_date_simple, days_left_text, svc_card, remind_days, svc_notify_kb,
 )
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ def services_menu_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="⏰ Ближайшие", callback_data="svc:next"),
             InlineKeyboardButton(text="✅ Оплачено", callback_data="svc:paidpick"),
         ],
+        [InlineKeyboardButton(text="💳 К оплате", callback_data="svc:topay")],
         [
             InlineKeyboardButton(text="✏️ Изменить", callback_data="svc:editpick"),
             InlineKeyboardButton(text="🗑 Удалить", callback_data="svc:delpick"),
@@ -140,7 +142,7 @@ def _pick_kb(items: list[Service], prefix: str) -> InlineKeyboardMarkup:
         note = f" • {_trunc(s.note, NOTE_W)}" if s.note else ""
         rows.append([InlineKeyboardButton(
             text=f"{s.name}{note} • {s.due_date.strftime('%d.%m')} ({days_left_text(days)})",
-            callback_data=f"{prefix}:{s.id}",
+            callback_data=f"{prefix}:{s.id}" + (f":{s.due_date.isoformat()}" if prefix == "svc:paid" else ""),
         )])
     rows.append([InlineKeyboardButton(text="◀ Назад", callback_data="svc:menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -349,11 +351,36 @@ async def svc_paid_pick(cb: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("svc:paid:"))
 async def svc_paid(cb: CallbackQuery) -> None:
-    svc_id = int(cb.data.split(":")[2])
+    async with _paid_lock:
+        await _svc_paid(cb)
+
+
+_paid_lock = asyncio.Lock()
+
+
+async def _drop_kb(cb: CallbackQuery) -> None:
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+
+async def _svc_paid(cb: CallbackQuery) -> None:
+    parts = cb.data.split(":")
+    svc_id = int(parts[2])
+    expected = parts[3] if len(parts) > 3 else None  # дата оплаты на момент уведомления
     async with SessionLocal() as session:
         s = await session.get(Service, svc_id)
         if not s:
             await cb.answer("Сервис не найден", show_alert=True)
+            return
+        if expected and s.due_date.isoformat() != expected:
+            await cb.answer("Уже отмечено", show_alert=True)
+            await _drop_kb(cb)
+            await cb.message.answer(
+                f"⚠️ {s.name}: эта оплата уже отмечена (следующая — {s.due_date.isoformat()}).\n"
+                "Повторно не отмечаю."
+            )
             return
         old = s.due_date
         s.due_date = next_due(s)
@@ -362,6 +389,8 @@ async def svc_paid(cb: CallbackQuery) -> None:
         await session.commit()
         await session.refresh(s)
     await cb.answer("Отмечено как оплачено")
+    if expected:
+        await _drop_kb(cb)
     txn_id = 0
     if s.amount:
         txn_id = await log_income("service", -s.amount, s.currency, f"Оплата: {s.name}") or 0
@@ -373,6 +402,40 @@ async def svc_paid(cb: CallbackQuery) -> None:
         f"({days_left_text((s.due_date - now_tz().date()).days)})",
         reply_markup=kb,
     )
+
+
+# ---- 💳 К оплате: все сервисы, по которым уже пора платить (не отмечены «Оплачено») ----
+
+def _due_now(items: list[Service]) -> list[Service]:
+    today = now_tz().date()
+    return [x for x in items if (x.due_date - today).days <= max(remind_days(x))]
+
+
+async def _show_topay(message: Message) -> None:
+    items = _due_now(await _all_services())
+    if not items:
+        await message.answer("💳 Сейчас ничего оплачивать не нужно ✅")
+        return
+    await message.answer(f"💳 К оплате: {len(items)}")
+    today = now_tz().date()
+    for x in items:
+        await message.answer(
+            f"{days_left_text((x.due_date - today).days).capitalize()}\n\n{svc_card(x)}",
+            reply_markup=svc_notify_kb(x),
+        )
+
+
+@router.message(Command("topay"))
+@router.message(F.text.in_(["💳 К оплате", "/topay"]))
+async def svc_topay(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await _show_topay(message)
+
+
+@router.callback_query(F.data == "svc:topay")
+async def svc_topay_cb(cb: CallbackQuery) -> None:
+    await cb.answer()
+    await _show_topay(cb.message)
 
 
 @router.callback_query(F.data.startswith("svc:undo:"))
@@ -391,6 +454,7 @@ async def svc_undo(cb: CallbackQuery) -> None:
         s.last_paid_on = None
         await session.commit()
     await cb.answer("Отменено")
+    await _drop_kb(cb)
     await cb.message.answer(f"↩️ {s.name}: дата оплаты возвращена на {old}.")
 
 

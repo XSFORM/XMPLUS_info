@@ -34,7 +34,7 @@ def main_menu_kb() -> ReplyKeyboardMarkup:
             [KeyboardButton(text="✏️ Редактор"), KeyboardButton(text="👥 Дилеры"), KeyboardButton(text="💰 Баланс")],
             [KeyboardButton(text="💳 Оплата"), KeyboardButton(text="📡 Роутеры"), KeyboardButton(text="💾 Бэкап")],
             [KeyboardButton(text="📥 Заявки"), KeyboardButton(text="🧾 Сервисы"), KeyboardButton(text="📊 Доходы")],
-            [KeyboardButton(text="⬇️ Git Pull"), KeyboardButton(text="❌ Отмена")],
+            [KeyboardButton(text="💳 К оплате"), KeyboardButton(text="⬇️ Git Pull"), KeyboardButton(text="❌ Отмена")],
         ],
         resize_keyboard=True,
         input_field_placeholder="Выберите команду…",
