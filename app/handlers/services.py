@@ -263,7 +263,8 @@ async def _ask_due(message: Message, state: FSMContext, months: int, days: int =
     await message.answer(
         f"Период: {period_label(months, days)}\n\n"
         "Шаг 3/6. Дата следующей оплаты:\n"
-        "Формат: 2026-12-05, 05.12.2026 или просто 05.12"
+        "Формат: 2026-12-05, 05.12.2026, просто 05.12\n"
+        "или число дней от сегодня, например 42"
     )
 
 
@@ -395,12 +396,30 @@ async def _svc_paid(cb: CallbackQuery) -> None:
     if s.amount:
         txn_id = await log_income("service", -s.amount, s.currency, f"Оплата: {s.name}") or 0
     kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="📅 Указать дни", callback_data=f"svc:days:{svc_id}"),
         InlineKeyboardButton(text="↩️ Отменить", callback_data=f"svc:undo:{svc_id}:{old.isoformat()}:{txn_id}"),
     ]])
     await cb.message.answer(
         f"✅ {s.name}: оплачено.\nСледующая оплата: {s.due_date.isoformat()} "
         f"({days_left_text((s.due_date - now_tz().date()).days)})",
         reply_markup=kb,
+    )
+
+
+@router.callback_query(F.data.startswith("svc:days:"))
+async def svc_days(cb: CallbackQuery, state: FSMContext) -> None:
+    """После «Оплачено»: указать, на сколько дней хватает оплаты (баланс в панели)."""
+    await cb.answer()
+    sid = int(cb.data.split(":")[2])
+    s = await _get(sid)
+    if not s:
+        await cb.message.answer("Сервис не найден.")
+        return
+    await state.set_state(ServiceEditStates.waiting_value)
+    await state.update_data(svc_id=sid, field="due")
+    await cb.message.answer(
+        f"📅 {s.name}: на сколько дней хватает оплаты?\n"
+        "Введите число дней от сегодня (например 42) или дату (2027-01-26 / 26.01)."
     )
 
 
@@ -527,7 +546,7 @@ async def svc_edit_field(cb: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(ServiceEditStates.waiting_value)
     await state.update_data(svc_id=int(sid), field=field)
     hints = {
-        "due": "Новая дата оплаты (2026-12-05, 05.12.2026 или 05.12):",
+        "due": "Новая дата оплаты (2026-12-05, 05.12) или через сколько дней от сегодня (например 42):",
         "amount": "Новая сумма и валюта (например «5.5 $»), «-» — убрать:",
         "url": "Новая ссылка (https://…), «-» — убрать:",
         "note": "Новая заметка, «-» — убрать:",

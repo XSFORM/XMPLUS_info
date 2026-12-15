@@ -91,8 +91,12 @@ def parse_amount_currency(text: str) -> tuple[float, str] | None:
 
 
 def parse_date_simple(text: str, today: date) -> date | None:
-    """YYYY-MM-DD, DD.MM.YYYY или DD.MM (ближайшая такая дата не раньше сегодня)."""
+    """YYYY-MM-DD, DD.MM.YYYY, DD.MM (ближайшая такая дата не раньше сегодня)
+    или число дней от сегодня: «42», «+42», «42д», «42 дня»."""
     t = text.strip()
+    m = re.fullmatch(r"\+?\s*(\d{1,4})\s*(д|дн|дня|дней|d|days?)?\.?", t.lower())
+    if m:
+        return today + timedelta(days=int(m.group(1)))
     try:
         if re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}", t):
             y, mo, d = map(int, t.split("-"))
