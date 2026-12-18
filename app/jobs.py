@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.db import SessionLocal, Item, RouterItem, Dealer, Service
+from app.apps import app_icon
 from app.services_util import svc_card, svc_notify_kb, days_left_text, remind_days
 from app.utils import now_tz, fmt_dt_human, tz_offset_str, to_tz
 
@@ -65,7 +66,7 @@ async def check_expiries(bot: Bot) -> None:
                 text = (
                     "⏰ Уведомление\n"
                     f"Подписка отключится через {pre_hours} ч. ({tz_str})\n\n"
-                    f"Клиент: USERID={it.user_id}, USERNAME={it.username}{note_line}\n"
+                    f"Клиент: {app_icon(getattr(it, 'app', None))} USERID={it.user_id}, USERNAME={it.username}{note_line}\n"
                     f"Дата/время отключения: {fmt_dt_human(due)}"
                 )
                 try:
@@ -90,7 +91,7 @@ async def check_expiries(bot: Bot) -> None:
                 text = (
                     "⛔ Просрочено\n"
                     f"Срок подписки истёк ({fmt_dt_human(due)}; {tz_str}).\n\n"
-                    f"Клиент: USERID={it.user_id}, USERNAME={it.username}{note_line}\n"
+                    f"Клиент: {app_icon(getattr(it, 'app', None))} USERID={it.user_id}, USERNAME={it.username}{note_line}\n"
                     "Уточните у администратора."
                 )
                 try:

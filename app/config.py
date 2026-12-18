@@ -23,6 +23,9 @@ class Settings:
     # Сервисы (VPS, домены): с какого часа (локальное время) слать напоминания
     SERVICE_NOTIFY_HOUR: int = int(os.getenv("SERVICE_NOTIFY_HOUR", "10"))
 
+    # SyS-VPN (Android): где скачать приложение — отправляется дилеру вместе с ключом
+    SYS_DOWNLOAD_URL: str = os.getenv("SYS_DOWNLOAD_URL", "https://falnomhome01.ru/")
+
     # Путь к коду внутри контейнера (монтируется через volume)
     PROJECT_DIR: str = os.getenv("PROJECT_DIR", "/app")
 

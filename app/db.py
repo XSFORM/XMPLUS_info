@@ -50,6 +50,8 @@ class Item(Base):
     # Доход: категория цены или своя цена (в TMT)
     category_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     custom_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # Приложение: happ (iOS) | sys (SyS-VPN, Android)
+    app: Mapped[str] = mapped_column(String(16), nullable=False, default="happ", server_default="happ")
 
 
 class RouterItem(Base):
@@ -144,6 +146,8 @@ class DealerOrder(Base):
     dealer_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     names_json: Mapped[str] = mapped_column(String(2048), nullable=False, default="[]")
     fulfilled: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Приложение заказа: happ (iOS) | sys (SyS-VPN, Android)
+    app: Mapped[str] = mapped_column(String(16), nullable=False, default="happ", server_default="happ")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
@@ -243,6 +247,12 @@ def _migrate_schema(conn) -> None:
             conn.exec_driver_sql(
                 "ALTER TABLE items ADD COLUMN note TEXT DEFAULT ''"
             )
+        # items / dealer_orders: app (happ | sys)
+        for tbl in ("items", "dealer_orders"):
+            rows = conn.exec_driver_sql(f"PRAGMA table_info({tbl})").fetchall()
+            cols = {r[1] for r in rows}
+            if rows and "app" not in cols:
+                conn.exec_driver_sql(f"ALTER TABLE {tbl} ADD COLUMN app TEXT NOT NULL DEFAULT 'happ'")
         # items/routers: category_id, custom_price
         for tbl in ("items", "routers"):
             rows = conn.exec_driver_sql(f"PRAGMA table_info({tbl})").fetchall()

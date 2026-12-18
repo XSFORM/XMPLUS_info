@@ -33,6 +33,10 @@ from app.states import (
 )
 from app.keyboards import main_menu_kb, choose_by_due_kb, dealer_user_menu_kb
 from app.pricing import price_for, fmt_money
+from app.apps import (
+    APPS, HAPP, SYS, app_code, app_label, app_short, app_icon,
+    guess_app_by_uid, normalize_sys_code, sys_download_url,
+)
 from app.pending import track_request, resolve_request, list_pending, action_kb, age_text, KIND_TITLES as PENDING_TITLES
 from aiogram.fsm.context import FSMContext
 
@@ -82,6 +86,7 @@ async def _get_order(oid: str):
             "dealer_chat_id": row.dealer_chat_id,
             "names": json.loads(row.names_json),
             "fulfilled": row.fulfilled,
+            "app": app_code(getattr(row, "app", None)),
         }
 
 
@@ -486,8 +491,41 @@ def _item_card(it) -> str:
         f"USERNAME: {it.username}\n"
         f"{note_line}"
         f"DUE: {fmt_dt_human(it.due_date)}\n"
+        f"Приложение: {app_label(getattr(it, 'app', None))}\n"
         f"Дилер: {it.dealer}"
     )
+
+
+@router.callback_query(F.data.startswith("edit:app:"))
+async def edit_app_ask(cb: CallbackQuery) -> None:
+    await cb.answer()
+    item_id = int(cb.data.split(":")[2])
+    await cb.message.answer(
+        "Приложение для этого ключа:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=app_label(HAPP), callback_data=f"edit:appset:{item_id}:{HAPP}"),
+            InlineKeyboardButton(text=app_label(SYS), callback_data=f"edit:appset:{item_id}:{SYS}"),
+        ]]),
+    )
+
+
+@router.callback_query(F.data.startswith("edit:appset:"))
+async def edit_app_set(cb: CallbackQuery) -> None:
+    await cb.answer()
+    _, _, sid, app = cb.data.split(":")
+    async with SessionLocal() as session:
+        it = await session.get(Item, int(sid))
+        if not it:
+            await cb.message.answer("Запись не найдена.")
+            return
+        it.app = app_code(app)
+        await session.commit()
+        await session.refresh(it)
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await cb.message.answer(f"✅ Приложение изменено\n\n📋 {_item_card(it)}", reply_markup=_edit_kb(it.id))
 
 
 def _edit_kb(item_id: int) -> InlineKeyboardMarkup:
@@ -500,7 +538,10 @@ def _edit_kb(item_id: int) -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="\u270f\ufe0f \u041a\u043b\u0438\u0435\u043d\u0442", callback_data=f"edit:f:{item_id}:note"),
             InlineKeyboardButton(text="\u270f\ufe0f \u0414\u0430\u0442\u0430", callback_data=f"edit:f:{item_id}:due_date"),
         ],
-        [InlineKeyboardButton(text="💰 Категория", callback_data=f"pcask:k:{item_id}")],
+        [
+            InlineKeyboardButton(text="📲 Приложение", callback_data=f"edit:app:{item_id}"),
+            InlineKeyboardButton(text="💰 Категория", callback_data=f"pcask:k:{item_id}"),
+        ],
         [InlineKeyboardButton(text="\u25c0 \u041d\u0430\u0437\u0430\u0434", callback_data="edit:back")],
     ])
 
@@ -934,13 +975,31 @@ async def dealer_order_start(message: Message, state: FSMContext) -> None:
     d = await dealer_by_chat(message.from_user.id)
     if not d:
         return
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"{APPS[HAPP]['icon']} iPhone (iOS) → Happ", callback_data=f"dorder:app:{HAPP}")],
+        [InlineKeyboardButton(text=f"{APPS[SYS]['icon']} Android → SyS-VPN", callback_data=f"dorder:app:{SYS}")],
+    ])
+    await message.answer(
+        "📦 Заказ новых ключей\n\n"
+        "📱 Для какого телефона ключи?\n\n"
+        "⚠️ Проверьте телефон клиента! Ключ для iPhone не работает на Android и наоборот.\n"
+        "Если нужны ключи для разных телефонов — сделайте отдельные заказы.",
+        reply_markup=kb,
+    )
+
+
+@dealer_router.callback_query(F.data.startswith("dorder:app:"))
+async def dealer_order_app(cb: CallbackQuery, state: FSMContext) -> None:
+    await cb.answer()
+    app = app_code(cb.data.split(":")[2])
+    await state.update_data(order_app=app)
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="1", callback_data="dorder:n:1"),
         InlineKeyboardButton(text="2", callback_data="dorder:n:2"),
         InlineKeyboardButton(text="3", callback_data="dorder:n:3"),
     ]])
-    await message.answer(
-        "📦 Заказ новых ключей\n\nСколько ключей вы хотите заказать?",
+    await cb.message.answer(
+        f"Платформа: {app_label(app)}\n\nСколько ключей вы хотите заказать?",
         reply_markup=kb,
     )
 
@@ -953,6 +1012,9 @@ async def dealer_order_pick(cb: CallbackQuery, state: FSMContext) -> None:
     except Exception:
         return
     if n < 1 or n > 3:
+        return
+    if not (await state.get_data()).get("order_app"):
+        await cb.message.answer("Сначала выберите платформу: нажмите «➕ Добавить» ещё раз.")
         return
     await state.update_data(order_count=n, order_names=[], order_collected=0)
     await state.set_state(DealerOrderStates.waiting_names)
@@ -978,11 +1040,68 @@ async def dealer_order_collect_name(message: Message, state: FSMContext, bot: Bo
         await message.answer(f"Введите имя клиента {collected + 1}/{total}:")
         return
 
-    # Все имена собраны — отправляем заявку админу
-    await state.clear()
-    d = await dealer_by_chat(message.from_user.id)
+    # Все имена собраны — показываем итог и просим подтвердить платформу
+    await state.update_data(order_names=names)
+    await state.set_state(None)
+    await _dealer_order_review(message, data.get("order_app"), names)
+
+
+def _dealer_order_review_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Отправить", callback_data="dorder:send")],
+        [
+            InlineKeyboardButton(text="🔁 Сменить платформу", callback_data="dorder:swap"),
+            InlineKeyboardButton(text="❌ Отмена", callback_data="dorder:no"),
+        ],
+    ])
+
+
+async def _dealer_order_review(message: Message, app: str | None, names: list[str]) -> None:
+    names_list = "\n".join(f"  {i+1}) {n}" for i, n in enumerate(names))
+    await message.answer(
+        "Проверьте заказ:\n\n"
+        f"Платформа: {app_label(app)}\n"
+        f"Клиенты:\n{names_list}\n\n"
+        "⚠️ Всё верно? Ключ для iPhone не работает на Android и наоборот.",
+        reply_markup=_dealer_order_review_kb(),
+    )
+
+
+@dealer_router.callback_query(F.data == "dorder:swap")
+async def dealer_order_swap(cb: CallbackQuery, state: FSMContext) -> None:
+    await cb.answer()
+    data = await state.get_data()
+    names = data.get("order_names") or []
+    if not names:
+        await cb.message.answer("Заказ не найден. Начните заново: «➕ Добавить».")
+        return
+    app = SYS if app_code(data.get("order_app")) == HAPP else HAPP
+    await state.update_data(order_app=app)
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await _dealer_order_review(cb.message, app, names)
+
+
+@dealer_router.callback_query(F.data == "dorder:send")
+async def dealer_order_send(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    await cb.answer()
+    data = await state.get_data()
+    names = data.get("order_names") or []
+    app = app_code(data.get("order_app"))
+    await state.clear()  # повторное нажатие «Отправить» уже ничего не найдёт
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    if not names:
+        await cb.message.answer("Заказ уже отправлен или устарел. Новый — «➕ Добавить».")
+        return
+    d = await dealer_by_chat(cb.from_user.id)
     if not d:
         return
+    total = len(names)
     names_list = "\n".join(f"  {i+1}) {n}" for i, n in enumerate(names))
     owner_chat = int(settings.OWNER_CHAT_ID) if settings.OWNER_CHAT_ID else None
     if owner_chat:
@@ -993,12 +1112,13 @@ async def dealer_order_collect_name(message: Message, state: FSMContext, bot: Bo
                 dealer_chat_id=d.chat_id,
                 names_json=json.dumps(names, ensure_ascii=False),
                 fulfilled=0,
+                app=app,
             )
             _s.add(new_order)
             await _s.commit()
             oid = str(new_order.id)
         admin_text = (
-            f"📦 Заявка на новые ключи\n\n"
+            f"📦 Заявка на новые ключи — {app_label(app)}\n\n"
             f"Дилер: {d.title}\n"
             f"Количество: {total}\n"
             f"Клиенты:\n{names_list}\n"
@@ -1011,8 +1131,8 @@ async def dealer_order_collect_name(message: Message, state: FSMContext, bot: Bo
             await track_request(bot, "order", int(oid), d.title, admin_text, sent)
         except Exception as e:
             log.warning("Failed to send order to admin: %s", e)
-    await message.answer(
-        f"✅ Запрос на {total} ключей отправлен администратору.\n"
+    await cb.message.answer(
+        f"✅ Запрос на {total} ключей ({app_short(app)}) отправлен администратору.\n"
         f"Клиенты:\n{names_list}\n\nОжидайте.",
     )
 
@@ -1062,7 +1182,7 @@ async def dealer_renew_start(message: Message, state: FSMContext) -> None:
                 un = (it.username or "").ljust(w_un)
                 cl = (it.note or "").ljust(w_cl)
                 rows.append(f"{uid} | {un} | {cl}")
-                btn_parts = [f"🔄 {it.user_id}"]
+                btn_parts = [f"🔄 {app_icon(getattr(it, 'app', None))} {it.user_id}"]
                 if it.username:
                     btn_parts.append(it.username)
                 if it.note:
@@ -1093,6 +1213,7 @@ def _dealer_renew_comment_prompt(it: Item) -> str:
         "Клиент:\n"
         f"USERID: {it.user_id}\n"
         f"USERNAME: {it.username}\n"
+        f"Приложение: {app_label(getattr(it, 'app', None))}\n"
         f"Текущая дата отключения: {fmt_dt_human(it.due_date)}\n\n"
         "Добавьте комментарий для администратора (например «оплатил на месяц») "
         "или отправьте «-», чтобы пропустить."
@@ -1186,7 +1307,7 @@ async def dealer_renew_comment(message: Message, state: FSMContext, bot: Bot) ->
     owner_chat = int(settings.OWNER_CHAT_ID) if settings.OWNER_CHAT_ID else None
     if owner_chat:
         admin_text = (
-            "📩 Запрос на продление\n\n"
+            f"📩 Запрос на продление — {app_short(getattr(it, 'app', None))}\n\n"
             f"Дилер: {d.title}\n"
             f"USERID: {it.user_id}\n"
             f"USERNAME: {it.username}\n"
@@ -1524,7 +1645,8 @@ async def order_fulfill_start(cb: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(order_id=oid, key_index=idx)
     await state.set_state(OrderFulfillStates.waiting_user_id)
     await cb.message.answer(
-        f"🔑 Ключ {idx + 1}/{total} — клиент: {client_name}\n\n"
+        f"🔑 Ключ {idx + 1}/{total} — клиент: {client_name}\n"
+        f"Приложение: {app_label(order['app'])}\n\n"
         f"Введите USERID:",
     )
 
@@ -1534,6 +1656,18 @@ async def oful_user_id(message: Message, state: FSMContext) -> None:
     text = (message.text or "").strip()
     if not text.isdigit():
         await message.answer("USERID должен быть числом. Попробуйте ещё раз или /cancel.")
+        return
+    data = await state.get_data()
+    order = await _get_order(data.get("order_id"))
+    app = order["app"] if order else HAPP
+    guessed = guess_app_by_uid(int(text))
+    # USERID не похож на приложение заказа (Happ — 4 цифры, SyS-VPN — 6): просим повторить для подтверждения
+    if guessed and guessed != app and data.get("uid_warned") != text:
+        await state.update_data(uid_warned=text)
+        await message.answer(
+            f"⚠️ Заказ на {app_short(app)}, а USERID {text} похож на {app_short(guessed)}.\n"
+            "Проверьте. Если всё верно — отправьте этот USERID ещё раз, иначе введите правильный."
+        )
         return
     await state.update_data(uid=int(text))
     await state.set_state(OrderFulfillStates.waiting_username)
@@ -1563,7 +1697,11 @@ async def oful_due(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(due=dt.isoformat())
     await state.set_state(OrderFulfillStates.waiting_key_code)
-    await message.answer("Введите код ключа (текст для отправки дилеру):")
+    order = await _get_order((await state.get_data()).get("order_id"))
+    if order and order["app"] == SYS:
+        await message.answer("Введите код ключа SyS-VPN (формат XXXXX-XXXXX):")
+    else:
+        await message.answer("Введите код ключа (текст для отправки дилеру):")
 
 
 @router.message(OrderFulfillStates.waiting_key_code)
@@ -1572,7 +1710,6 @@ async def oful_key_code(message: Message, state: FSMContext) -> None:
     if not key_code:
         await message.answer("Код ключа не может быть пустым. Ещё раз:")
         return
-    await state.update_data(key_code=key_code)
     data = await state.get_data()
     oid = data["order_id"]
     order = await _get_order(oid)
@@ -1580,6 +1717,17 @@ async def oful_key_code(message: Message, state: FSMContext) -> None:
         await state.clear()
         await message.answer("Заказ не найден.")
         return
+    if order["app"] == SYS:
+        norm = normalize_sys_code(key_code)
+        if not norm:
+            await message.answer(
+                "❌ Код SyS-VPN должен быть вида XXXXX-XXXXX (10 букв/цифр), например F4SZJ-RF5Z3.\n"
+                "Введите ещё раз или /cancel."
+            )
+            return
+        key_code = norm
+    await state.update_data(key_code=key_code)
+    data = await state.get_data()
     idx = data["key_index"]
     client_name = order["names"][idx]
     dt = datetime.fromisoformat(data["due"])
@@ -1587,6 +1735,7 @@ async def oful_key_code(message: Message, state: FSMContext) -> None:
     await state.set_state(OrderFulfillStates.waiting_confirm)
     await message.answer(
         f"📋 Подтверждение:\n\n"
+        f"Приложение: {app_label(order['app'])}\n"
         f"Дилер: {order['dealer_title']}\n"
         f"Клиент: {client_name}\n"
         f"USERID: {data['uid']}\n"
@@ -1650,6 +1799,7 @@ async def _oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
             dealer=dealer_code,
             note=client_name,
             chat_id=cb.message.chat.id,
+            app=order["app"],
         )
         session.add(item)
         await session.commit()
@@ -1662,13 +1812,22 @@ async def _oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     # 3) Отправляем дилеру ключ
     if dealer_chat_id:
         bal_abs = f"${abs(new_bal):.2f}" if new_bal is not None else "?"
+        if order["app"] == SYS:
+            app_block = (
+                f"📲 Приложение: {app_label(SYS)}\n"
+                f"Скачать (только для Android): {sys_download_url()}\n"
+                "Установите приложение, откройте его и введите код ключа.\n\n"
+            )
+        else:
+            app_block = f"📲 Приложение: {app_label(HAPP)}\n\n"
         dealer_text = (
             f"🔑 Ваш ключ готов!\n\n"
             f"Клиент: {client_name}\n"
             f"USERID: {uid}\n"
             f"USERNAME: {uname}\n"
             f"Действует до: {fmt_dt_human(dt)}\n\n"
-            f"Код ключа (нажмите чтобы скопировать):\n"
+            + html.escape(app_block)
+            + f"Код ключа (нажмите чтобы скопировать):\n"
             f"<code>{html.escape(key_code)}</code>\n\n"
             f"Начислено: ${price:.2f}\n"
             f"Ваш долг: {bal_abs}"
@@ -1685,7 +1844,7 @@ async def _oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
 
     bal_str = f"${new_bal:.2f}" if new_bal is not None else "?"
     await cb.message.answer(
-        f"✅ Ключ {idx + 1}/{len(order['names'])} выполнен!\n"
+        f"✅ Ключ {idx + 1}/{len(order['names'])} выполнен! ({app_short(order['app'])})\n"
         f"Клиент: {client_name}, USERID={uid}\n"
         f"Баланс дилера: {bal_str}",
     )

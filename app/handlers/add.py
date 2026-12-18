@@ -15,6 +15,7 @@ from app.states import AddStates
 from app.keyboards import main_menu_kb
 from app.utils import parse_datetime_human, fmt_dt_human, now_tz, to_tz
 from app.handlers.income import ask_category
+from app.apps import HAPP, guess_app_by_uid, app_label
 
 log = logging.getLogger(__name__)
 
@@ -87,15 +88,18 @@ async def _save_new_item(message: Message, state: FSMContext, note: str) -> None
     user_id = data["user_id"]
     username = data["username"]
     dt = datetime.fromisoformat(data["due_date"])
+    # Приложение по длине USERID: 4 цифры — Happ, 6 — SyS-VPN (иначе Happ; можно сменить в Редакторе)
+    app = guess_app_by_uid(user_id) or HAPP
     async with SessionLocal() as session:
-        item = Item(user_id=user_id, username=username, due_date=dt, note=note, chat_id=message.chat.id)
+        item = Item(user_id=user_id, username=username, due_date=dt, note=note, chat_id=message.chat.id, app=app)
         session.add(item)
         await session.commit()
         await session.refresh(item)
     await state.clear()
     note_str = f", Заметка: {note}" if note else ""
     await message.answer(
-        f"Добавлено: [{item.id}] USERID={user_id}, USERNAME={username}, DUE={fmt_dt_human(dt)}{note_str}",
+        f"Добавлено: [{item.id}] USERID={user_id}, USERNAME={username}, DUE={fmt_dt_human(dt)}{note_str}\n"
+        f"Приложение: {app_label(app)} (сменить — ✏️ Редактор → 📲 Приложение)",
     )
     await ask_category(message, "k", item.id)
 

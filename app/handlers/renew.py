@@ -17,6 +17,7 @@ from app.utils import parse_datetime_human, fmt_dt_human, now_tz, to_tz, tz_offs
 from app.bot import _notify_fail
 from app.pricing import log_client_income
 from app.pending import resolve_request
+from app.apps import app_icon, app_short
 
 
 log = logging.getLogger(__name__)
@@ -62,7 +63,7 @@ async def renew_start(message: Message, state: FSMContext) -> None:
             cl = (it.note or "").ljust(w_cl)
             rows.append(f"{uid} | {un} | {cl}")
             # Кнопка — компактная
-            btn_parts = [f"🔄 {it.user_id}"]
+            btn_parts = [f"🔄 {app_icon(getattr(it, 'app', None))} {it.user_id}"]
             if it.username:
                 btn_parts.append(it.username)
             if it.note:
@@ -223,7 +224,7 @@ def _from_ts(ts: int) -> datetime:
 
 def _confirm_text(it: Item, old_dt: datetime, new_dt: datetime) -> str:
     return (
-        "Подтвердите продление:\n"
+        f"Подтвердите продление ({app_short(getattr(it, 'app', None))}):\n"
         f"USERID: {it.user_id}\n"
         f"USERNAME: {it.username}\n"
         f"Было: {fmt_dt_human(old_dt)}\n"
