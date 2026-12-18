@@ -17,7 +17,7 @@ from app.utils import parse_datetime_human, fmt_dt_human, now_tz, to_tz, tz_offs
 from app.bot import _notify_fail
 from app.pricing import log_client_income
 from app.pending import resolve_request
-from app.apps import app_icon, app_short
+from app.apps import app_icon, app_short, uid_str
 
 
 log = logging.getLogger(__name__)
@@ -52,18 +52,18 @@ async def renew_start(message: Message, state: FSMContext) -> None:
     if expired:
         show = expired[:30]
         # Ровная таблица в <pre> + кнопки для быстрого выбора
-        w_uid = max(len(str(it.user_id)) for it in show)
+        w_uid = max(len(uid_str(it)) for it in show)
         w_un = max(len(it.username or "") for it in show)
         w_cl = max(len(it.note or "") for it in show)
         rows = []
         buttons = []
         for it in show:
-            uid = str(it.user_id).ljust(w_uid)
+            uid = uid_str(it).ljust(w_uid)
             un = (it.username or "").ljust(w_un)
             cl = (it.note or "").ljust(w_cl)
             rows.append(f"{uid} | {un} | {cl}")
             # Кнопка — компактная
-            btn_parts = [f"🔄 {app_icon(getattr(it, 'app', None))} {it.user_id}"]
+            btn_parts = [f"🔄 {app_icon(getattr(it, 'app', None))} {uid_str(it)}"]
             if it.username:
                 btn_parts.append(it.username)
             if it.note:
@@ -110,7 +110,7 @@ async def renew_from_expired(cb: CallbackQuery, state: FSMContext) -> None:
     ])
     await cb.message.answer(
         "Клиент:\n"
-        f"USERID: {it.user_id}\n"
+        f"USERID: {uid_str(it)}\n"
         f"USERNAME: {it.username}\n"
         f"Текущая дата отключения: {fmt_dt_human(it.due_date)}",
         reply_markup=kb,
@@ -140,7 +140,7 @@ async def renew_find_by_userid(message: Message, state: FSMContext) -> None:
         ])
         await message.answer(
             "Клиент:\n"
-            f"USERID: {it.user_id}\n"
+            f"USERID: {uid_str(it)}\n"
             f"USERNAME: {it.username}\n"
             f"Текущая дата отключения: {fmt_dt_human(it.due_date)}",
             reply_markup=kb,
@@ -170,7 +170,7 @@ async def renew_choose_item(cb: CallbackQuery, state: FSMContext) -> None:
     ])
     await cb.message.answer(
         "Клиент:\n"
-        f"USERID: {it.user_id}\n"
+        f"USERID: {uid_str(it)}\n"
         f"USERNAME: {it.username}\n"
         f"Текущая дата отключения: {fmt_dt_human(it.due_date)}",
         reply_markup=kb,
@@ -225,7 +225,7 @@ def _from_ts(ts: int) -> datetime:
 def _confirm_text(it: Item, old_dt: datetime, new_dt: datetime) -> str:
     return (
         f"Подтвердите продление ({app_short(getattr(it, 'app', None))}):\n"
-        f"USERID: {it.user_id}\n"
+        f"USERID: {uid_str(it)}\n"
         f"USERNAME: {it.username}\n"
         f"Было: {fmt_dt_human(old_dt)}\n"
         f"Станет: {fmt_dt_human(new_dt)}"
@@ -279,7 +279,7 @@ async def renew_confirm_edit(cb: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(item_id=it.id, user_id=it.user_id, username=it.username,
                             old_due=fmt_dt_human(it.due_date))
     await cb.message.answer(
-        f"USERID {it.user_id} ({it.username}).\nОтправьте новую дату в формате:\n"
+        f"USERID {uid_str(it)} ({it.username}).\nОтправьте новую дату в формате:\n"
         f"YYYY-MM-DD HH:MM:SS\nПодсказка: {fmt_dt_human(_from_ts(int(new_ts)))}",
     )
 
@@ -316,7 +316,7 @@ async def renew_confirm(cb: CallbackQuery, bot: Bot) -> None:
                 await cb.answer("Уже продлено", show_alert=True)
                 await _drop_buttons(cb)
                 await cb.message.answer(
-                    f"⚠️ USERID={item.user_id} уже изменён (сейчас до {fmt_dt_human(item.due_date)}).\n"
+                    f"⚠️ USERID={uid_str(item)} уже изменён (сейчас до {fmt_dt_human(item.due_date)}).\n"
                     "Повторное продление не выполнено, деньги не начислены."
                 )
                 return
@@ -325,7 +325,7 @@ async def renew_confirm(cb: CallbackQuery, bot: Bot) -> None:
             item.last_notified_at = None
             await session.commit()
             dealer_code = item.dealer
-            item_user_id = item.user_id
+            item_user_id = uid_str(item)
             item_username = item.username
     await cb.answer()
     await _drop_buttons(cb)
@@ -386,7 +386,7 @@ async def delete_by_userid(message: Message, state: FSMContext) -> None:
         return
     if len(items) == 1:
         it = items[0]
-        preview = f"USERID={it.user_id}, USERNAME={it.username}, DUE={fmt_dt_human(it.due_date)}"
+        preview = f"USERID={uid_str(it)}, USERNAME={it.username}, DUE={fmt_dt_human(it.due_date)}"
         await state.update_data(action="one", item_id=it.id, user_id=it.user_id)
         await state.set_state(DeleteStates.waiting_confirm)
         await message.answer("Удалить запись?\n" + preview, reply_markup=confirm_kb("cfd", show_edit=False))
@@ -407,7 +407,7 @@ async def delete_choose_one(cb: CallbackQuery, state: FSMContext) -> None:
     if not it:
         await cb.message.answer("Запись не найдена. Попробуйте снова /delete.")
         return
-    preview = f"USERID={it.user_id}, USERNAME={it.username}, DUE={fmt_dt_human(it.due_date)}"
+    preview = f"USERID={uid_str(it)}, USERNAME={it.username}, DUE={fmt_dt_human(it.due_date)}"
     await state.update_data(action="one", item_id=it.id, user_id=it.user_id)
     await state.set_state(DeleteStates.waiting_confirm)
     await cb.message.answer("Удалить запись?\n" + preview, reply_markup=confirm_kb("cfd", show_edit=False))

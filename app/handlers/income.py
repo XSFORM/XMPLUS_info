@@ -25,6 +25,7 @@ from app.pricing import (
     fmt_money, log_client_income,
 )
 from app.services_util import period_len_days
+from app.apps import uid_str
 from app.bot import _trunc, split_text_chunks, send_pre_chunk
 
 log = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ MONTHS_RU = ["январь", "февраль", "март", "апрель", "ма
 
 def _obj_label(k: str, obj) -> str:
     if k == "k":
-        parts = [f"🔑 {obj.user_id}", obj.username]
+        parts = [f"🔑 {uid_str(obj)}", obj.username]
         if obj.note:
             parts.append(obj.note)
     else:
@@ -140,7 +141,7 @@ async def _after_set(message: Message, k: str, obj, flag: str) -> None:
     label = f"{p[2]} — {fmt_money(p[0], p[1])}" if p else "без категории"
     if flag == "n":
         source = "key" if k == "k" else "router"
-        ref = f"USERID={obj.user_id}" if k == "k" else obj.client_name
+        ref = f"USERID={uid_str(obj)}" if k == "k" else obj.client_name
         line = await log_client_income(obj, source, f"Новый: {ref}")
         await message.answer(f"✅ Категория: {label}{line}")
     elif flag == "b":
@@ -610,7 +611,7 @@ async def inc_cat_del_ok(cb: CallbackQuery) -> None:
 
 def _who_row(k: str, o, price: str) -> str:
     if k == "k":
-        return (f"{str(o.user_id).rjust(5)} {_trunc(o.username or '', 9).ljust(9)} "
+        return (f"{uid_str(o).rjust(6)} {_trunc(o.username or '', 9).ljust(9)} "
                 f"{_trunc(o.note or '', 13).ljust(13)} {price.rjust(6)}")
     return f"{_trunc(o.client_name or '', 14).ljust(14)} {_trunc(o.note or '', 13).ljust(13)} {price.rjust(6)}"
 
@@ -681,7 +682,7 @@ async def inc_csv(cb: CallbackQuery) -> None:
             p = price_of(o, cats)
             active = to_tz(o.due_date) > now
             if kind == "Ключ":
-                uid, uname, client, note = o.user_id, o.username, o.note or "", ""
+                uid, uname, client, note = uid_str(o), o.username, o.note or "", ""
             else:
                 uid, uname, client, note = "", "", o.client_name, o.note or ""
             w.writerow([

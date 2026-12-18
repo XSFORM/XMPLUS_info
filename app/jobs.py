@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.db import SessionLocal, Item, RouterItem, Dealer, Service
-from app.apps import app_icon
+from app.apps import app_icon, uid_str
 from app.services_util import svc_card, svc_notify_kb, days_left_text, remind_days
 from app.utils import now_tz, fmt_dt_human, tz_offset_str, to_tz
 
@@ -66,7 +66,7 @@ async def check_expiries(bot: Bot) -> None:
                 text = (
                     "⏰ Уведомление\n"
                     f"Подписка отключится через {pre_hours} ч. ({tz_str})\n\n"
-                    f"Клиент: {app_icon(getattr(it, 'app', None))} USERID={it.user_id}, USERNAME={it.username}{note_line}\n"
+                    f"Клиент: {app_icon(getattr(it, 'app', None))} USERID={uid_str(it)}, USERNAME={it.username}{note_line}\n"
                     f"Дата/время отключения: {fmt_dt_human(due)}"
                 )
                 try:
@@ -76,7 +76,7 @@ async def check_expiries(bot: Bot) -> None:
                     log.warning("Notify failed (pre) for USERID=%s to %s: %s", it.user_id, dealer_name, e)
                     if owner_chat and target_chat != owner_chat:
                         try:
-                            await bot.send_message(owner_chat, f"\u26a0\ufe0f \u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0443\u0432\u0435\u0434\u043e\u043c\u0438\u0442\u044c {dealer_name} \u043e USERID={it.user_id}: {e}")
+                            await bot.send_message(owner_chat, f"\u26a0\ufe0f \u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0443\u0432\u0435\u0434\u043e\u043c\u0438\u0442\u044c {dealer_name} \u043e USERID={uid_str(it)}: {e}")
                         except Exception:
                             pass
                 else:
@@ -91,7 +91,7 @@ async def check_expiries(bot: Bot) -> None:
                 text = (
                     "⛔ Просрочено\n"
                     f"Срок подписки истёк ({fmt_dt_human(due)}; {tz_str}).\n\n"
-                    f"Клиент: {app_icon(getattr(it, 'app', None))} USERID={it.user_id}, USERNAME={it.username}{note_line}\n"
+                    f"Клиент: {app_icon(getattr(it, 'app', None))} USERID={uid_str(it)}, USERNAME={it.username}{note_line}\n"
                     "Уточните у администратора."
                 )
                 try:
@@ -101,7 +101,7 @@ async def check_expiries(bot: Bot) -> None:
                     log.warning("Notify failed (overdue) for USERID=%s to %s: %s", it.user_id, dealer_name, e)
                     if owner_chat and target_chat != owner_chat:
                         try:
-                            await bot.send_message(owner_chat, f"\u26a0\ufe0f \u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0443\u0432\u0435\u0434\u043e\u043c\u0438\u0442\u044c {dealer_name} \u043e \u043f\u0440\u043e\u0441\u0440\u043e\u0447\u043a\u0435 USERID={it.user_id}: {e}")
+                            await bot.send_message(owner_chat, f"\u26a0\ufe0f \u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0443\u0432\u0435\u0434\u043e\u043c\u0438\u0442\u044c {dealer_name} \u043e \u043f\u0440\u043e\u0441\u0440\u043e\u0447\u043a\u0435 USERID={uid_str(it)}: {e}")
                         except Exception:
                             pass
                 else:

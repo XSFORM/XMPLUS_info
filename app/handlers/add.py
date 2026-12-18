@@ -15,7 +15,7 @@ from app.states import AddStates
 from app.keyboards import main_menu_kb
 from app.utils import parse_datetime_human, fmt_dt_human, now_tz, to_tz
 from app.handlers.income import ask_category
-from app.apps import HAPP, guess_app_by_uid, app_label
+from app.apps import HAPP, guess_app_by_uid, app_label, uid_str
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ async def add_user_id(message: Message, state: FSMContext) -> None:
     if not text.isdigit():
         await message.answer("USER ID должен быть числом. Попробуйте ещё раз или /cancel.")
         return
-    await state.update_data(user_id=int(text))
+    await state.update_data(user_id=int(text), user_id_raw=text)
     await state.set_state(AddStates.waiting_username)
     await message.answer("Шаг 2/4. Введите USERNAME (например, XmADMIN):")
 
@@ -89,7 +89,7 @@ async def _save_new_item(message: Message, state: FSMContext, note: str) -> None
     username = data["username"]
     dt = datetime.fromisoformat(data["due_date"])
     # Приложение по длине USERID: 4 цифры — Happ, 6 — SyS-VPN (иначе Happ; можно сменить в Редакторе)
-    app = guess_app_by_uid(user_id) or HAPP
+    app = guess_app_by_uid(data.get("user_id_raw") or user_id) or HAPP
     async with SessionLocal() as session:
         item = Item(user_id=user_id, username=username, due_date=dt, note=note, chat_id=message.chat.id, app=app)
         session.add(item)
@@ -98,7 +98,7 @@ async def _save_new_item(message: Message, state: FSMContext, note: str) -> None
     await state.clear()
     note_str = f", Заметка: {note}" if note else ""
     await message.answer(
-        f"Добавлено: [{item.id}] USERID={user_id}, USERNAME={username}, DUE={fmt_dt_human(dt)}{note_str}\n"
+        f"Добавлено: [{item.id}] USERID={uid_str(user_id, app)}, USERNAME={username}, DUE={fmt_dt_human(dt)}{note_str}\n"
         f"Приложение: {app_label(app)} (сменить — ✏️ Редактор → 📲 Приложение)",
     )
     await ask_category(message, "k", item.id)

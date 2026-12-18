@@ -35,7 +35,7 @@ from app.keyboards import main_menu_kb, choose_by_due_kb, dealer_user_menu_kb
 from app.pricing import price_for, fmt_money
 from app.apps import (
     APPS, HAPP, SYS, app_code, app_label, app_short, app_icon,
-    guess_app_by_uid, normalize_sys_code, sys_download_url,
+    guess_app_by_uid, normalize_sys_code, sys_download_url, uid_str, APP_TAG,
 )
 from app.pending import track_request, resolve_request, list_pending, action_kb, age_text, KIND_TITLES as PENDING_TITLES
 from aiogram.fsm.context import FSMContext
@@ -251,15 +251,15 @@ def split_text_chunks(header: str, lines: list[str]) -> list[str]:
 async def build_items_csv_bytes(items) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["user_id", "username", "note", "due_date"])
+    w.writerow(["app", "user_id", "username", "note", "due_date"])
     for it in items:
-        w.writerow([it.user_id, it.username, getattr(it, "note", "") or "", fmt_dt_human(it.due_date)])
+        w.writerow([APP_TAG[app_code(getattr(it, "app", None))], uid_str(it), it.username, getattr(it, "note", "") or "", fmt_dt_human(it.due_date)])
     data = buf.getvalue().encode("utf-8")
     buf.close()
     return data
 
 # Вариант A: фиксированные ширины колонок
-UID_W = 5
+UID_W = 6
 UNAME_W = 8
 
 def _trunc(s: str, width: int) -> str:
@@ -268,10 +268,11 @@ def _trunc(s: str, width: int) -> str:
 NOTE_W = 10
 
 def make_table_lines_without_id(items) -> tuple[str, list[str]]:
-    header = f"{'USERID'.rjust(UID_W)} | {'USERNAME'.ljust(UNAME_W)} | {'КЛИЕНТ'.ljust(NOTE_W)} | DUE DATE"
+    header = f"{'APP'.ljust(4)} | {'USERID'.rjust(UID_W)} | {'USERNAME'.ljust(UNAME_W)} | {'КЛИЕНТ'.ljust(NOTE_W)} | DUE DATE"
     rows: list[str] = []
     for it in items:
-        uid = str(it.user_id).rjust(UID_W)
+        tag = APP_TAG[app_code(getattr(it, "app", None))].ljust(4)
+        uid = f"{tag} | " + uid_str(it).rjust(UID_W)
         uname = _trunc(it.username, UNAME_W).ljust(UNAME_W)
         note = _trunc(getattr(it, "note", "") or "", NOTE_W).ljust(NOTE_W)
         due = fmt_dt_human(it.due_date)
@@ -487,7 +488,7 @@ def _item_card(it) -> str:
     note = getattr(it, "note", "") or ""
     note_line = f"Клиент: {note}\n" if note else ""
     return (
-        f"USERID: {it.user_id}\n"
+        f"USERID: {uid_str(it)}\n"
         f"USERNAME: {it.username}\n"
         f"{note_line}"
         f"DUE: {fmt_dt_human(it.due_date)}\n"
@@ -596,7 +597,7 @@ async def edit_search(message: Message, state: FSMContext) -> None:
     rows = []
     for it in items[:10]:
         note = getattr(it, "note", "") or ""
-        label = f"{it.user_id} | {it.username}"
+        label = f"{uid_str(it)} | {it.username}"
         if note:
             label += f" | {note}"
         rows.append([InlineKeyboardButton(text=label, callback_data=f"edit:pick:{it.id}")])
@@ -900,7 +901,7 @@ async def dealer_edit_search(message: Message, state: FSMContext) -> None:
         await state.update_data(dedit_item_id=it.id)
         await state.set_state(DealerEditStates.waiting_value)
         await message.answer(
-            f"USERID: {it.user_id}\nUSERNAME: {it.username}\n"
+            f"USERID: {uid_str(it)}\nUSERNAME: {it.username}\n"
             f"Клиент: {note or dash}\n\n"
             "Введите новое имя клиента:",
         )
@@ -908,7 +909,7 @@ async def dealer_edit_search(message: Message, state: FSMContext) -> None:
     rows = []
     for it in items[:10]:
         note = getattr(it, "note", "") or ""
-        label = f"{it.user_id} | {it.username}"
+        label = f"{uid_str(it)} | {it.username}"
         if note:
             label += f" | {note}"
         rows.append([InlineKeyboardButton(text=label, callback_data=f"dedit:pick:{it.id}")])
@@ -934,7 +935,7 @@ async def dealer_edit_pick(cb: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(DealerEditStates.waiting_value)
     await state.update_data(dedit_item_id=it.id)
     await cb.message.answer(
-        f"USERID: {it.user_id}\nUSERNAME: {it.username}\n"
+        f"USERID: {uid_str(it)}\nUSERNAME: {it.username}\n"
         f"Клиент: {note or dash}\n\n"
         "Введите новое имя клиента:",
     )
@@ -1172,17 +1173,17 @@ async def dealer_renew_start(message: Message, state: FSMContext) -> None:
         expired = [it for it in items if to_tz(it.due_date) <= now]
         if expired:
             show = expired[:30]
-            w_uid = max(len(str(it.user_id)) for it in show)
+            w_uid = max(len(uid_str(it)) for it in show)
             w_un = max(len(it.username or "") for it in show)
             w_cl = max(len(it.note or "") for it in show)
             rows = []
             buttons = []
             for it in show:
-                uid = str(it.user_id).ljust(w_uid)
+                uid = uid_str(it).ljust(w_uid)
                 un = (it.username or "").ljust(w_un)
                 cl = (it.note or "").ljust(w_cl)
                 rows.append(f"{uid} | {un} | {cl}")
-                btn_parts = [f"🔄 {app_icon(getattr(it, 'app', None))} {it.user_id}"]
+                btn_parts = [f"🔄 {app_icon(getattr(it, 'app', None))} {uid_str(it)}"]
                 if it.username:
                     btn_parts.append(it.username)
                 if it.note:
@@ -1211,7 +1212,7 @@ async def dealer_renew_start(message: Message, state: FSMContext) -> None:
 def _dealer_renew_comment_prompt(it: Item) -> str:
     return (
         "Клиент:\n"
-        f"USERID: {it.user_id}\n"
+        f"USERID: {uid_str(it)}\n"
         f"USERNAME: {it.username}\n"
         f"Приложение: {app_label(getattr(it, 'app', None))}\n"
         f"Текущая дата отключения: {fmt_dt_human(it.due_date)}\n\n"
@@ -1309,7 +1310,7 @@ async def dealer_renew_comment(message: Message, state: FSMContext, bot: Bot) ->
         admin_text = (
             f"📩 Запрос на продление — {app_short(getattr(it, 'app', None))}\n\n"
             f"Дилер: {d.title}\n"
-            f"USERID: {it.user_id}\n"
+            f"USERID: {uid_str(it)}\n"
             f"USERNAME: {it.username}\n"
             f"Текущая дата отключения: {fmt_dt_human(it.due_date)}\n"
             f"Комментарий: {comment if comment else '—'}"
@@ -1582,7 +1583,7 @@ async def renew_request_approve(cb: CallbackQuery, state: FSMContext) -> None:
     ])
     await cb.message.answer(
         "✅ Запрос одобрен. Продление:\n"
-        f"USERID: {it.user_id}\n"
+        f"USERID: {uid_str(it)}\n"
         f"USERNAME: {it.username}\n"
         f"Текущая дата отключения: {fmt_dt_human(it.due_date)}",
         reply_markup=kb,
@@ -1603,7 +1604,7 @@ async def renew_request_reject(cb: CallbackQuery, bot: Bot) -> None:
         await cb.message.answer("Запись не найдена (возможно, удалена).")
         return
     dealer_code = it.dealer
-    user_id = it.user_id
+    user_id = uid_str(it)
     username = it.username
     await resolve_request(bot, "renew", item_id)
     d = await get_dealer(dealer_code) if dealer_code and dealer_code != MAIN_CODE else None
@@ -1660,7 +1661,7 @@ async def oful_user_id(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     order = await _get_order(data.get("order_id"))
     app = order["app"] if order else HAPP
-    guessed = guess_app_by_uid(int(text))
+    guessed = guess_app_by_uid(text)
     # USERID не похож на приложение заказа (Happ — 4 цифры, SyS-VPN — 6): просим повторить для подтверждения
     if guessed and guessed != app and data.get("uid_warned") != text:
         await state.update_data(uid_warned=text)
@@ -1738,7 +1739,7 @@ async def oful_key_code(message: Message, state: FSMContext) -> None:
         f"Приложение: {app_label(order['app'])}\n"
         f"Дилер: {order['dealer_title']}\n"
         f"Клиент: {client_name}\n"
-        f"USERID: {data['uid']}\n"
+        f"USERID: {uid_str(data['uid'], order['app'])}\n"
         f"USERNAME: {data['uname']}\n"
         f"DUE: {fmt_dt_human(dt)}\n"
         f"Код ключа: <code>{html.escape(data['key_code'])}</code>\n"
@@ -1783,6 +1784,7 @@ async def _oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     idx = data["key_index"]
     client_name = order["names"][idx]
     uid = data["uid"]
+    uid_disp = uid_str(uid, order["app"])
     uname = data["uname"]
     dt = datetime.fromisoformat(data["due"])
     key_code = data["key_code"]
@@ -1806,7 +1808,7 @@ async def _oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
 
     # 2) Добавляем долг дилеру
     new_bal = await apply_balance_change(
-        dealer_code, price, "order", f"Ключ для {client_name} (USERID={uid})"
+        dealer_code, price, "order", f"Ключ для {client_name} (USERID={uid_disp})"
     )
 
     # 3) Отправляем дилеру ключ
@@ -1823,7 +1825,7 @@ async def _oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
         dealer_text = (
             f"🔑 Ваш ключ готов!\n\n"
             f"Клиент: {client_name}\n"
-            f"USERID: {uid}\n"
+            f"USERID: {uid_disp}\n"
             f"USERNAME: {uname}\n"
             f"Действует до: {fmt_dt_human(dt)}\n\n"
             + html.escape(app_block)
@@ -1845,7 +1847,7 @@ async def _oful_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     bal_str = f"${new_bal:.2f}" if new_bal is not None else "?"
     await cb.message.answer(
         f"✅ Ключ {idx + 1}/{len(order['names'])} выполнен! ({app_short(order['app'])})\n"
-        f"Клиент: {client_name}, USERID={uid}\n"
+        f"Клиент: {client_name}, USERID={uid_disp}\n"
         f"Баланс дилера: {bal_str}",
     )
 

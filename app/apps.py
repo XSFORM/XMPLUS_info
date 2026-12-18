@@ -35,9 +35,23 @@ def app_short(code: Optional[str]) -> str:
     return f"{a['icon']} {a['title']}"
 
 
-def guess_app_by_uid(uid: int) -> Optional[str]:
-    """USERID: у Happ 4 цифры, у SyS-VPN 6. Иначе — не знаем."""
-    n = len(str(abs(int(uid))))
+APP_TAG = {HAPP: "Happ", SYS: "SyS"}
+
+
+def uid_str(obj_or_uid, app: Optional[str] = None) -> str:
+    """USERID для показа. У SyS-VPN он всегда 6-значный с ведущими нулями (000001),
+    в базе хранится числом — поэтому нули добавляем при выводе."""
+    if hasattr(obj_or_uid, "user_id"):
+        uid, app = obj_or_uid.user_id, getattr(obj_or_uid, "app", None)
+    else:
+        uid = obj_or_uid
+    s = str(uid)
+    return s.zfill(6) if app_code(app) == SYS else s
+
+
+def guess_app_by_uid(uid) -> Optional[str]:
+    """USERID как ВВЕЛИ (строкой, с нулями): у Happ 4 цифры, у SyS-VPN 6. Иначе — не знаем."""
+    n = len(str(uid).strip().lstrip("+-"))
     if n == 4:
         return HAPP
     if n == 6:
